@@ -157,6 +157,8 @@ struct SancovState {
   const char *arg1 = flag_helper.GetStringFlag(":arg1=");
   const char *arg2 = flag_helper.GetStringFlag(":arg2=");
   const char *arg3 = flag_helper.GetStringFlag(":arg3=");
+  const size_t shmem_size_mb =
+      static_cast<size_t>(flag_helper.HasIntFlag(":shmem_size_mb=", 0));
 
   SancovFlags flags = {
       /*path_level=*/std::min(ThreadLocalSancovState::kBoundedPathLength,

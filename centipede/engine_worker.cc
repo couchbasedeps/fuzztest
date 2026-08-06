@@ -111,7 +111,7 @@ struct WorkerFlags {
 // allocates memory (enforced by `WorkerInitEarly`). After that it would be
 // signal-safe.
 //
-// The worker flags format is `:(NAME=VALUE|SWITCH:)+`. `GetWorkerFlags`
+// The worker flags format is `:(NAME=VALUE:|SWITCH:)+`. `GetWorkerFlags`
 // replaces `:` with '\0' so that we can get null-terminated strings of VALUE
 // without copying them, which is important for signal-safety.
 const WorkerFlags& GetWorkerFlags() {
@@ -127,15 +127,23 @@ const WorkerFlags& GetWorkerFlags() {
       WorkerLog("Cannot allocate the worker flags", LogLnSync{});
       std::_Exit(1);
     }
-    memcpy(str, env_flags, len);
-    str[len] = 0;
-    WorkerLog("Got worker flags ", std::string_view{str, len}, LogLnSync{});
-    // Post-processing to make '\0' as the separator, making each item as a
-    // null-terminating string to be used without copying it.
-    for (size_t i = 0; i < len; ++i) {
-      if (str[i] == ':') str[i] = 0;
+    size_t src = 0;
+    size_t dst = 0;
+    while (src < len) {
+      if (env_flags[src] == ':') {
+        str[dst] = '\0';
+      } else {
+        if (env_flags[src] == '\\' && src + 1 < len) {
+          ++src;
+        }
+        str[dst] = env_flags[src];
+      }
+      ++src;
+      ++dst;
     }
-    return WorkerFlags{true, len, str};
+    str[dst] = 0;
+    WorkerLog("Got worker flags ", std::string_view{str, dst}, LogLnSync{});
+    return WorkerFlags{true, dst, str};
   }();
   return worker_flags;
 }
@@ -241,6 +249,7 @@ constexpr std::string_view kWorkerPersistentModeSocketPathFlagHeader =
     "persistent_mode_socket=";  // TODO: Use better flag names when
                                 // standardizing the protocol.
 constexpr std::string_view kWorkerCrossOverLevel = "crossover_level=";
+constexpr std::string_view kWorkerShmemSizeMbFlagHeader = "shmem_size_mb=";
 
 struct WorkerState {
   std::atomic<bool> has_failure_output = false;
@@ -407,28 +416,44 @@ __attribute__((constructor(200))) void WorkerInitEarly() {
             LogLnSync{});
 }
 
+size_t GetShmemSize() {
+  static auto result = []() -> size_t {
+    const char* shmem_size_mb_str = GetWorkerFlag(kWorkerShmemSizeMbFlagHeader);
+    if (shmem_size_mb_str != nullptr) {
+      const int parsed =
+          atoi(shmem_size_mb_str);  // NOLINT: can't use strto64, etc.
+      if (parsed < 0) return 0;
+      return static_cast<size_t>(parsed) << 20;
+    }
+    return 0;
+  }();
+  return result;
+}
+
 BlobSequence* GetInputsBlobSequence() {
   static auto result = []() -> BlobSequence* {
-    if (!HasWorkerSwitchFlag("shmem")) {
+    const size_t shmem_size = GetShmemSize();
+    if (shmem_size == 0) {
       return nullptr;
     }
     const char* input_path =
         GetWorkerFlag(kWorkerInputsBlobSequencePathFlagHeader);
     WorkerCheck(input_path != nullptr, "inputs blob sequence is missing");
-    return new SharedMemoryBlobSequence(input_path);
+    return new SharedMemoryBlobSequence(input_path, shmem_size);
   }();
   return result;
 }
 
 BlobSequence* GetOutputsBlobSequence() {
   static auto result = []() -> BlobSequence* {
-    if (!HasWorkerSwitchFlag("shmem")) {
+    const size_t shmem_size = GetShmemSize();
+    if (shmem_size == 0) {
       return nullptr;
     }
     const char* output_path =
         GetWorkerFlag(kWorkerOutputsBlobSequencePathFlagHeader);
     WorkerCheck(output_path != nullptr, "outputs blob sequence is missing");
-    return new SharedMemoryBlobSequence(output_path);
+    return new SharedMemoryBlobSequence(output_path, shmem_size);
   }();
   return result;
 }
